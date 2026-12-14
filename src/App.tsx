@@ -97,6 +97,7 @@ const iconPaths: Record<string, ReactNode> = {
   trash: <><path d="M3 6h18M8 6V4h8v2M19 6l-1 15H6L5 6M10 11v6M14 11v6" /></>,
   edit: <><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4z" /></>,
   map: <><path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3z" /><path d="M9 3v15M15 6v15" /></>,
+  printer: <><path d="M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" /><path d="M6 14h12v7H6zM18 12h.01" /></>,
 };
 function Icon({ name, size = 18 }: { name: string; size?: number }) {
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{iconPaths[name]}</svg>;
@@ -178,10 +179,11 @@ function TenantEditor({ tenant, main, onChange, onRemove }: { tenant: Tenant; ma
   </div>;
 }
 
-function LeaseEditor({ current, tenants, checkout, setCurrent, setTenants, setCheckout, onSave, onReset }: {
+function LeaseEditor({ current, tenants, checkout, setCurrent, setTenants, setCheckout, onSave, onReset, onPrint }: {
   current: ReturnType<typeof blankLease>; tenants: Tenant[]; checkout: boolean;
   setCurrent: (lease: ReturnType<typeof blankLease>) => void; setTenants: (tenants: Tenant[]) => void;
   setCheckout: (value: boolean) => void; onSave: () => void; onReset: () => void;
+  onPrint: (type: "handover" | "takeover") => void;
 }) {
   const update = (key: keyof ReturnType<typeof blankLease>, value: string) => {
     const next = { ...current, [key]: value };
@@ -209,8 +211,8 @@ function LeaseEditor({ current, tenants, checkout, setCurrent, setTenants, setCh
       <Field label="Pet policy"><select value={current.pets_select} onChange={e => update("pets_select", e.target.value)}><option value="no">Not allowed</option><option value="yes">Allowed – specify details</option></select></Field>
       {current.pets_select === "yes" && <Field label="Pet details & breed"><input value={current.petDesc} onChange={e => update("petDesc", e.target.value)} /></Field>}
     </div></Section>
-    <Section number="03" title="Move-in handover protocol"><ProtocolFields prefix="in" current={current} update={update} /></Section>
-    <Section number="04" title="Move-out handback protocol" action={!checkout && <button type="button" className="secondary-btn warning" onClick={() => setCheckout(true)}><Icon name="key" /> Start move-out</button>}>
+    <Section number="03" title="Move-in handover protocol" action={<button type="button" className="secondary-btn" onClick={() => onPrint("handover")}><Icon name="printer" /> Print handover</button>}><ProtocolFields prefix="in" current={current} update={update} /></Section>
+    <Section number="04" title="Move-out handback protocol" action={checkout ? <button type="button" className="secondary-btn" onClick={() => onPrint("takeover")}><Icon name="printer" /> Print takeover & billing</button> : <button type="button" className="secondary-btn warning" onClick={() => setCheckout(true)}><Icon name="key" /> Start move-out</button>}>
       {!checkout ? <div className="locked-protocol"><span><Icon name="key" /></span><div><strong>Move-out protocol is not active</strong><p>Start the process from this lease or from its history record when the tenant is ready to hand back the property.</p></div></div> :
       <><div className="form-grid three">
         <Field label="Reason for termination" wide><select value={current.out_reason} onChange={e => update("out_reason", e.target.value)}><option>Standard Expiration</option><option>Early Termination (Mutual Agreement)</option><option>Early Termination (Notice Given)</option><option>Default / Breach of Contract</option><option>Other (See notes)</option></select></Field>
@@ -247,6 +249,46 @@ function ProtocolFields({ prefix, current, update }: { prefix: "in" | "out"; cur
 
 function BillReceipt({ bill }: { bill: ReturnType<typeof energyBill> }) {
   return <div className={bill.error ? "bill-preview empty" : "bill-preview"}>{bill.error ? <><Icon name="bolt" /><span>{bill.error}</span></> : <><div className="bill-lines">{bill.rows.map(([label, value]) => <div key={label}><span>{label}</span><b>{euro(value)}</b></div>)}<div><span>Actual energy cost</span><b>{euro(bill.cost)}</b></div><div><span>Energy advances paid</span><b>{euro(bill.paid)}</b></div></div><div className={bill.balance >= 0 ? "bill-balance" : "bill-balance negative"}><span>{bill.balance >= 0 ? "Overpayment · refund tenant" : "Underpayment · tenant owes"}</span><strong>{euro(Math.abs(bill.balance))}</strong></div></>}</div>;
+}
+
+function ProtocolPreview({ type, lease, tenants, propertyAddress, close }: {
+  type: "handover" | "takeover"; lease: ReturnType<typeof blankLease>; tenants: Tenant[];
+  propertyAddress: string; close: () => void;
+}) {
+  const isTakeover = type === "takeover";
+  const bill = energyBill(lease);
+  const depositRefund = cents(num(lease.depo) - num(lease.out_damages));
+  const totalSettlement = bill.error ? null : cents(depositRefund + bill.balance);
+  const date = isTakeover ? lease.out_date : lease.start;
+  const dateLabel = date ? new Date(`${date}T00:00:00`).toLocaleDateString("en-GB") : "Not specified";
+  const meterRows = isTakeover
+    ? [["Electricity", lease.in_elec, lease.out_elec, "kWh"], ["Gas", lease.in_gas, lease.out_gas, "m³"], ["Cold water", lease.in_water_c, lease.out_water_c, "m³"], ["Hot water", lease.in_water_h, lease.out_water_h, "m³"]]
+    : [["Electricity", lease.in_elec, "kWh"], ["Gas", lease.in_gas, "m³"], ["Cold water", lease.in_water_c, "m³"], ["Hot water", lease.in_water_h, "m³"]];
+  return <div className="protocol-preview-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) close(); }}>
+    <section className="protocol-preview-dialog" role="dialog" aria-modal="true" aria-label={isTakeover ? "Takeover protocol preview" : "Handover protocol preview"}>
+      <div className="protocol-preview-actions"><span>Print preview · A4</span><div><button type="button" className="secondary-btn protocol-preview-close" onClick={close}><Icon name="x" /> Close</button><button type="button" className="primary-btn" onClick={() => window.print()}><Icon name="printer" /> Print / save PDF</button></div></div>
+      <article className="protocol-document">
+        <header className="protocol-doc-header"><div><span className="eyebrow">REMS · Rental management</span><h1>{isTakeover ? "Takeover Protocol" : "Handover Protocol"}</h1><p>{isTakeover ? "End of lease · property return and final billing" : "Start of lease · property handover"}</p></div><div className="protocol-doc-date"><span>{isTakeover ? "Takeover date" : "Handover date"}</span><strong>{dateLabel}</strong></div></header>
+        <section className="protocol-doc-section"><h2>Property & lease</h2><div className="protocol-doc-grid"><DocValue label="Property address" value={propertyAddress || "Not recorded in property profile"} /><DocValue label="Lease term" value={`${lease.start || "Not specified"} to ${lease.end || "Indefinite"}`} /><DocValue label="Monthly rent" value={euro(num(lease.rent))} /><DocValue label="Monthly services & advances" value={euro(num(lease.util))} /></div></section>
+        <section className="protocol-doc-section"><h2>Contracting parties</h2><div className="protocol-party-grid">{tenants.map((tenant, index) => <div className="protocol-party" key={`${tenant.name}-${index}`}><span>{index === 0 ? "Main tenant" : "Co-tenant"}</span><strong>{tenant.name || "Name not provided"}</strong><p>{[tenant.street, [tenant.zip, tenant.city].filter(Boolean).join(" ")].filter(Boolean).join(", ") || "Address not provided"}</p><p>{[tenant.email, tenant.phone].filter(Boolean).join(" · ") || "Contact details not provided"}</p></div>)}</div></section>
+        <section className="protocol-doc-section"><h2>{isTakeover ? "Final meter readings" : "Meter readings at handover"}</h2><table className="protocol-meter-table"><thead><tr><th>Meter</th>{isTakeover && <th>Move-in</th>}<th>{isTakeover ? "Move-out" : "Reading"}</th>{isTakeover && <th>Consumption</th>}</tr></thead><tbody>{meterRows.map(row => {
+          const [label, start, endOrUnit, maybeUnit] = row;
+          const end = isTakeover ? endOrUnit : "";
+          const unit = isTakeover ? maybeUnit : endOrUnit;
+          const delta = isTakeover && start && end ? `${(num(end) - num(start)).toFixed(2)} ${unit}` : "—";
+          return <tr key={label}><td>{label}</td>{isTakeover && <td>{start ? `${start} ${unit}` : "—"}</td>}<td>{(isTakeover ? end : start) ? `${isTakeover ? end : start} ${unit}` : "—"}</td>{isTakeover && <td>{delta}</td>}</tr>;
+        })}</tbody></table></section>
+        <section className="protocol-doc-section"><h2>Condition, keys & remarks</h2><p className="protocol-doc-notes">{(isTakeover ? lease.out_notes : lease.in_notes) || "No remarks recorded."}</p>{(isTakeover ? lease.out_media : lease.in_media) && <p className="protocol-doc-link">Photo documentation: {isTakeover ? lease.out_media : lease.in_media}</p>}{isTakeover && <p className="protocol-doc-reason"><strong>Reason for termination:</strong> {lease.out_reason || "Not specified"}</p>}</section>
+        {isTakeover && <section className="protocol-doc-section"><h2>Final billing & deposit settlement</h2><div className="protocol-billing-lines"><div><span>Energy cost</span><strong>{bill.error ? "Not calculated" : euro(bill.cost)}</strong></div><div><span>Energy advances paid</span><strong>{bill.error ? "Not calculated" : euro(bill.paid)}</strong></div><div><span>Energy {bill.balance >= 0 ? "overpayment to tenant" : "underpayment by tenant"}</span><strong>{bill.error ? "—" : `${bill.balance < 0 ? "−" : "+"} ${euro(Math.abs(bill.balance))}`}</strong></div><div><span>Security deposit</span><strong>{euro(num(lease.depo))}</strong></div><div><span>Deposit deductions</span><strong>− {euro(num(lease.out_damages))}</strong></div><div><span>Refundable deposit balance</span><strong>{euro(depositRefund)}</strong></div></div>{bill.error && <p className="protocol-billing-note">Energy reconciliation unavailable: {bill.error}</p>}<div className="protocol-settlement-total"><span>{totalSettlement === null ? "Net settlement pending energy readings" : totalSettlement >= 0 ? "Net amount refundable to tenant" : "Net amount payable by tenant"}</span><strong>{totalSettlement === null ? "—" : euro(Math.abs(totalSettlement))}</strong></div></section>}
+        <section className="protocol-signatures"><div><span>Landlord / representative</span><i /></div><div><span>{isTakeover ? "Tenant(s)" : "Tenant(s) receiving the property"}</span><i /></div><p>Signed at ______________________________ on __________________</p></section>
+        <footer className="protocol-doc-footer">Prepared from the lease record in REMS · {new Date().toLocaleDateString("en-GB")}</footer>
+      </article>
+    </section>
+  </div>;
+}
+
+function DocValue({ label, value }: { label: string; value: string }) {
+  return <div className="protocol-doc-value"><span>{label}</span><strong>{value}</strong></div>;
 }
 
 function HistoryTable({ leases, onEdit, onMoveOut, onDelete, onSettlement, onSnapshot }: { leases: Lease[]; onEdit: (lease: Lease) => void; onMoveOut: (lease: Lease) => void; onDelete: (lease: Lease) => void; onSettlement: (lease: Lease) => void; onSnapshot: (lease: Lease) => void }) {
@@ -292,8 +334,16 @@ export default function App() {
   const [editId, setEditId] = useState<string | null>(null);
   const [checkout, setCheckout] = useState(false);
   const [modal, setModal] = useState<{ type: "settlement" | "snapshot"; lease: Lease } | null>(null);
+  const [protocolPreview, setProtocolPreview] = useState<"handover" | "takeover" | null>(null);
+  const [propertyAddress, setPropertyAddress] = useState("");
 
   const notify = (message: string) => { setToast(message); window.setTimeout(() => setToast(""), 2600); };
+  useEffect(() => {
+    api.loadProperty().then(data => {
+      const property = data.property;
+      if (property) setPropertyAddress([`${property.street || ""} ${property.number || ""}`.trim(), [property.zip, property.city].filter(Boolean).join(" "), property.country].filter(Boolean).join(", "));
+    }).catch(() => undefined);
+  }, []);
   const reset = () => { setCurrent(blankLease()); setTenants([blankTenant()]); setEditId(null); setCheckout(false); };
   const openLease = (lease: Lease, moveOut = false) => {
     const { id, status, tenants: people, ...fields } = lease;
@@ -328,9 +378,9 @@ export default function App() {
     </aside>
     {menu && <button className="backdrop" onClick={() => setMenu(false)} />}
     <div className="main-column"><header className="topbar"><button className="menu-button" onClick={() => setMenu(true)}><Icon name="menu" /></button><div className="breadcrumb"><span>REMS</span><b>{view === "property" ? "Property profile" : view === "leases" ? "Tenants & protocols" : "Contract history"}</b></div><div className="top-actions"><button onClick={() => notify("No new notifications")}><Icon name="bell" /></button><div className="top-avatar">MH</div></div></header>
-      <main className="system-main">{view === "property" && <PropertyProfile notify={notify} />}{view === "leases" && <><div className="page-intro"><div><span className="eyebrow">Contract workspace</span><h1>{editId ? "Edit lease contract" : "Tenant & lease ledger"}</h1><p>Contracts, financial terms and complete handover protocols.</p></div><button className="primary-btn" onClick={() => { reset(); notify("New lease form ready"); }}><Icon name="plus" /> New lease contract</button></div><LeaseEditor current={current} tenants={tenants} checkout={checkout} setCurrent={setCurrent} setTenants={setTenants} setCheckout={setCheckout} onSave={save} onReset={reset} /></>}
+      <main className="system-main">{view === "property" && <PropertyProfile notify={notify} />}{view === "leases" && <><div className="page-intro"><div><span className="eyebrow">Contract workspace</span><h1>{editId ? "Edit lease contract" : "Tenant & lease ledger"}</h1><p>Contracts, financial terms and complete handover protocols.</p></div><button className="primary-btn" onClick={() => { reset(); notify("New lease form ready"); }}><Icon name="plus" /> New lease contract</button></div><LeaseEditor current={current} tenants={tenants} checkout={checkout} setCurrent={setCurrent} setTenants={setTenants} setCheckout={setCheckout} onSave={save} onReset={reset} onPrint={setProtocolPreview} /></>}
       {view === "history" && <><div className="page-intro"><div><span className="eyebrow">Records & settlements</span><h1>Contract history</h1><p>Manage active contracts and review complete historical records.</p></div><button className="primary-btn" onClick={() => { reset(); changeView("leases"); }}><Icon name="plus" /> New lease contract</button></div><HistoryTable leases={leases} onEdit={lease => openLease(lease)} onMoveOut={lease => openLease(lease, true)} onDelete={lease => { if (window.confirm("Delete this record from history? This action cannot be undone.")) { api.deleteLease(lease.id).then(() => { refresh(); notify("Lease record deleted"); }).catch(e => notify(e.message)); } }} onSettlement={lease => setModal({ type: "settlement", lease })} onSnapshot={lease => setModal({ type: "snapshot", lease })} /></>}</main>
     </div>
-    {modal && <Modal {...modal} close={() => setModal(null)} />}{toast && <div className="toast"><span><Icon name="check" size={14} /></span>{toast}</div>}
+    {modal && <Modal {...modal} close={() => setModal(null)} />}{protocolPreview && <ProtocolPreview type={protocolPreview} lease={current} tenants={tenants} propertyAddress={propertyAddress} close={() => setProtocolPreview(null)} />}{toast && <div className="toast"><span><Icon name="check" size={14} /></span>{toast}</div>}
   </div>;
 }
